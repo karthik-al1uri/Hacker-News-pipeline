@@ -5,7 +5,7 @@ A minimalistic, interactive dashboard for visualizing Hacker News trends.
 
 import re
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 import plotly.express as px
@@ -100,11 +100,21 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-def load_data(hours: int = 24) -> pd.DataFrame:
-    """Load stories from database."""
+MAX_WINDOW_HOURS = 72  # largest option in the time-range filter
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_data(hours: int = MAX_WINDOW_HOURS) -> pd.DataFrame:
+    """Load stories posted in the last ``hours`` hours.
+
+    The query is bounded so the dashboard stays fast as the table grows every 15
+    minutes, and results are cached for a minute so moving a filter doesn't hit
+    Postgres again.
+    """
+    cutoff = int((datetime.now() - timedelta(hours=hours)).timestamp())
     db = SessionLocal()
     try:
-        stories = db.query(Story).all()
+        stories = db.query(Story).filter(Story.created_at >= cutoff).all()
         data = [
             {
                 "id": s.id,
@@ -269,7 +279,7 @@ def render_keyword_chart(df: pd.DataFrame):
         height=400,
     )
     
-    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+    st.plotly_chart(fig, width="stretch", config={'displayModeBar': False})
 
 
 def render_sentiment_gauge(df: pd.DataFrame):
@@ -311,7 +321,7 @@ def render_sentiment_gauge(df: pd.DataFrame):
         font={'family': 'Inter, sans-serif'}
     )
     
-    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+    st.plotly_chart(fig, width="stretch", config={'displayModeBar': False})
 
 
 def render_activity_heatmap(df: pd.DataFrame):
@@ -346,7 +356,7 @@ def render_activity_heatmap(df: pd.DataFrame):
         xaxis={'tickmode': 'linear', 'dtick': 3}
     )
     
-    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+    st.plotly_chart(fig, width="stretch", config={'displayModeBar': False})
 
 
 def render_top_stories_table(df: pd.DataFrame, search: str = ""):
@@ -356,7 +366,7 @@ def render_top_stories_table(df: pd.DataFrame, search: str = ""):
     
     # Filter by search
     if search:
-        df = df[df['title'].str.contains(search, case=False, na=False)]
+        df = df[df['title'].str.contains(search, case=False, na=False, regex=False)]
     
     if df.empty:
         st.info("No stories match your search")
@@ -400,7 +410,7 @@ def main():
     df = load_data()
     
     if df.empty:
-        st.error("No data available. Run: `python pipeline/scheduler.py`")
+        st.error("No stories from the last 72 hours yet. Run: `python -m pipeline.scheduler --once`")
         return
     
     # Render metrics
@@ -410,8 +420,9 @@ def main():
     # Interactive filters
     hours, min_score, sort_by, search = render_interactive_filters()
     
-    # Apply filters
-    df_filtered = df[df['score'] >= min_score].copy()
+    # Apply filters (the time range used to be collected but never applied)
+    window_start = datetime.now() - timedelta(hours=hours)
+    df_filtered = df[(df['created_at'] >= window_start) & (df['score'] >= min_score)].copy()
     
     if sort_by == "Score":
         df_filtered = df_filtered.sort_values('score', ascending=False)

@@ -68,7 +68,7 @@ ingestion/        hn_client.py (session, retries, timeouts), fetch_posts.py (par
 transformation/   clean.py, sentiment.py (VADER), topics.py (whole-word topic tagging + CLI)
 storage/          db.py (lazy engine from DB_URL), models.py (Story), schema.sql
 pipeline/         scheduler.py (one cycle, upsert, APScheduler loop, --once)
-dashboard/        app.py (Streamlit + Plotly)
+dashboard/        app.py (Streamlit + Plotly; 72-hour bounded query cached for 60 s)
 tests/            pytest suite; the pipeline tests run against a throwaway SQLite database
 notebooks/        exploration.ipynb
 ```
@@ -80,7 +80,7 @@ pytest -q
 ruff check .
 ```
 
-The suite covers cleaning edge cases (deleted, dead, untitled and non-story items), deduplication, parallel fetching with failures and ordering, sentiment direction, topic matching (so that "said" doesn't count as "ai" and "trust" doesn't count as "rust"), and full pipeline cycles: insert, then refresh, then insert again. CI runs ruff, pytest and a Docker build on every push.
+The suite covers cleaning edge cases (deleted, dead, untitled and non-story items), deduplication, parallel fetching with failures and ordering, sentiment direction, topic matching (so that "said" doesn't count as "ai" and "trust" doesn't count as "rust"), full pipeline cycles (insert, then refresh, then insert again), and the Streamlit dashboard itself. Streamlit's `AppTest` renders the dashboard headlessly against a seeded database, checking the 72-hour query bound, the time-range filter, searches containing regex characters such as `C++`, and the empty-database message. CI runs ruff, pytest and a Docker build on every push.
 
 ## License
 
