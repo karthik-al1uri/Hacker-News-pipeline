@@ -1,82 +1,83 @@
-"""Pipeline scheduler using APScheduler."""
+"""Pipeline: fetch HN top stories, clean, score sentiment, upsert into Postgres.
+
+    python -m pipeline.scheduler          # run now, then every 15 minutes
+    python -m pipeline.scheduler --once   # single run (cron / CI friendly)
+"""
+
+import argparse
+import logging
+import os
 
 from apscheduler.schedulers.blocking import BlockingScheduler
-import logging
 
 from ingestion.fetch_posts import fetch_top_stories
+from storage.db import SessionLocal, init_db
+from storage.models import Story
 from transformation.clean import clean_story, deduplicate
 from transformation.sentiment import score_sentiment
-from storage.db import SessionLocal
-from storage.models import Story
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
+FETCH_LIMIT = int(os.getenv("FETCH_LIMIT", "100"))
+INTERVAL_MINUTES = int(os.getenv("INTERVAL_MINUTES", "15"))
 
-def run_pipeline() -> None:
-    """Execute a single end-to-end pipeline run: fetch, clean, score, store.
 
-    Returns:
-        None
+def run_pipeline(limit: int = FETCH_LIMIT) -> dict:
+    """Run one fetch-clean-score-store cycle.
+
+    New stories are inserted with a sentiment score. Stories already stored get their
+    score and comment count refreshed, so trends reflect how a story grows over time.
+    Returns counts for logging and tests.
     """
-    logger.info("Starting pipeline run...")
-    
-    # Fetch raw stories
-    raw_stories = fetch_top_stories(limit=100)
-    logger.info(f"Fetched {len(raw_stories)} raw stories")
-    
-    # Clean stories
-    cleaned = [clean_story(s) for s in raw_stories]
-    cleaned = [s for s in cleaned if s is not None]  # Remove None values
-    logger.info(f"Cleaned to {len(cleaned)} stories")
-    
-    # Deduplicate
-    unique_stories = deduplicate(cleaned)
-    logger.info(f"Deduplicated to {len(unique_stories)} stories")
-    
-    # Score sentiment and save to DB
+    raw = fetch_top_stories(limit=limit)
+    stories = deduplicate([s for s in map(clean_story, raw) if s])
+    logger.info("Fetched %d items, %d valid unique stories", len(raw), len(stories))
+
     db = SessionLocal()
+    inserted = updated = 0
     try:
-        saved_count = 0
-        for story_data in unique_stories:
-            # Check if story already exists
-            existing = db.query(Story).filter(Story.id == story_data["id"]).first()
-            if existing:
+        ids = [s["id"] for s in stories]
+        existing = {row.id: row for row in db.query(Story).filter(Story.id.in_(ids)).all()} if ids else {}
+        for data in stories:
+            row = existing.get(data["id"])
+            if row is not None:
+                if (row.score, row.num_comments) != (data["score"], data["num_comments"]):
+                    row.score, row.num_comments = data["score"], data["num_comments"]
+                    updated += 1
                 continue
-            
-            # Score sentiment
-            sentiment = score_sentiment(story_data["title"])
-            
-            # Create Story object
-            story = Story(
-                id=story_data["id"],
-                title=story_data["title"],
-                author=story_data["author"],
-                score=story_data["score"],
-                num_comments=story_data["num_comments"],
-                url=story_data["url"],
-                story_type=story_data["story_type"],
-                created_at=story_data["created_at"],
-                sentiment_score=sentiment,
-            )
-            db.add(story)
-            saved_count += 1
-        
+            db.add(Story(**data, sentiment_score=score_sentiment(data["title"])))
+            inserted += 1
         db.commit()
-        logger.info(f"Saved {saved_count} new stories to database")
-    except Exception as e:
-        logger.error(f"Error saving to database: {e}")
+    except Exception:
         db.rollback()
+        logger.exception("Pipeline run failed; transaction rolled back")
         raise
     finally:
         db.close()
 
+    logger.info("Inserted %d new stories, refreshed %d", inserted, updated)
+    return {"fetched": len(raw), "valid": len(stories), "inserted": inserted, "updated": updated}
 
-if __name__ == "__main__":
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    args = parser.parse_args()
+
+    init_db()
+    run_pipeline()
+    if args.once:
+        return
+
     scheduler = BlockingScheduler()
-    scheduler.add_job(run_pipeline, "interval", minutes=15)
-    logger.info("Starting scheduler - running every 15 minutes")
+    scheduler.add_job(run_pipeline, "interval", minutes=INTERVAL_MINUTES)
+    logger.info("Scheduler started: running every %d minutes", INTERVAL_MINUTES)
     try:
         scheduler.start()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Scheduler stopped")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,128 +1,86 @@
 # Hacker News Trend Pipeline
 
-An end-to-end data engineering pipeline that ingests live Hacker News stories every 15 minutes, transforms and scores sentiment, stores in PostgreSQL, and visualizes trends on a live Streamlit dashboard.
+[![CI](https://github.com/karthik-al1uri/Hacker-News-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/karthik-al1uri/Hacker-News-pipeline/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11-blue)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-336791)
+![Docker](https://img.shields.io/badge/docker-compose-2496ED)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-## Overview
+This pipeline tracks what Hacker News is talking about and how it feels about it. Every 15 minutes it downloads the current top stories from the public Firebase API in parallel, retrying failed requests with backoff. It cleans and deduplicates the stories, scores each title's sentiment with VADER, and upserts them into PostgreSQL. New stories are inserted. Stories already in the database get their score and comment count updated, so the dashboard can show how a story grows over time. A Streamlit dashboard shows trending keywords, community mood and when activity peaks. Docker Compose starts the database, the pipeline and the dashboard together.
 
-This project demonstrates a complete real-time data pipeline architecture using entirely free tools and APIs. The Hacker News Firebase API requires no authentication, making it perfect for educational data engineering projects. The pipeline pulls story data, performs sentiment analysis using VADER, and provides insights into trending topics and community mood.
+![Dashboard](assets/image.png)
 
 ## Architecture
 
 ```
-                    ┌─────────────────┐
-                    │   HN Firebase   │
-                    │     API         │
-                    └────────┬────────┘
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │   Ingestion     │
-                    │   (requests)    │
-                    └────────┬────────┘
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │  Transformation │
-                    │  (clean + VADER)│
-                    └────────┬────────┘
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │   PostgreSQL    │
-                    │   (SQLAlchemy)  │
-                    └────────┬────────┘
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │   Streamlit     │
-                    │   Dashboard     │
-                    └─────────────────┘
+HN Firebase API ──► ingestion/            16 parallel workers, pooled session, retries with backoff, 10 s timeouts
+                        │
+                        ▼
+                    transformation/       clean (drops deleted, dead and untitled items), dedupe,
+                        │                 VADER sentiment, whole-word topic tagging
+                        ▼
+                    storage/  PostgreSQL  SQLAlchemy 2.0 ORM; insert new stories, refresh existing ones
+                        │
+                        ▼
+                    dashboard/ Streamlit  keyword treemap, mood gauge, hour-by-day heatmap, search and filters
+
+pipeline/scheduler.py runs one cycle at startup, then every INTERVAL_MINUTES (APScheduler).
 ```
 
-## Tech Stack
+## Quick start
 
-| Layer | Technology | Purpose |
-|-------|------------|---------|
-| Ingestion | requests | Fetch data from HN Firebase API |
-| Transformation | Python functions | Normalize fields, deduplicate |
-| Sentiment Analysis | VADER | Score story title sentiment |
-| Storage | PostgreSQL + SQLAlchemy | Persist structured story data |
-| Orchestration | APScheduler | Run pipeline every 15 minutes |
-| Visualization | Streamlit + Plotly | Interactive dashboard |
-| Containerization | Docker Compose | Run entire stack locally |
-
-## Features
-
-- Pulls top 100 HN stories every 15 minutes via the free Firebase API
-- Cleans and deduplicates stories before storage
-- VADER sentiment scoring on story titles
-- PostgreSQL storage with SQLAlchemy ORM
-- Live Streamlit dashboard with trending keywords, sentiment over time, peak hours
-- Fully containerized with Docker Compose
-
-## Project Structure
-
-```
-hacker-news-trend-pipeline/
-├── .env.example
-├── .gitignore
-├── README.md
-├── docker-compose.yml
-├── requirements.txt
-├── ingestion/
-│   ├── __init__.py
-│   ├── hn_client.py            # HN Firebase API client (requests/httpx)
-│   └── fetch_posts.py          # Fetch top/new stories, return raw dicts
-├── transformation/
-│   ├── __init__.py
-│   ├── clean.py                # Normalize fields, remove nulls, deduplicate
-│   └── sentiment.py            # Score titles with VADER
-├── storage/
-│   ├── __init__.py
-│   ├── db.py                   # SQLAlchemy engine + session setup
-│   ├── models.py               # ORM model: Story table
-│   └── schema.sql              # Raw SQL schema as reference
-├── pipeline/
-│   ├── __init__.py
-│   └── scheduler.py            # APScheduler job: ingest → clean → store every 15 min
-├── dashboard/
-│   ├── __init__.py
-│   └── app.py                  # Streamlit app with 3 charts
-├── tests/
-│   ├── test_clean.py
-│   └── test_fetch.py
-└── notebooks/
-    └── exploration.ipynb
+```bash
+cp .env.example .env
+docker compose up --build        # postgres, pipeline and dashboard
+open http://localhost:8501
 ```
 
-## Getting Started
+The first cycle runs immediately, so the dashboard has data within about a minute.
 
-### Prerequisites
+### Without Docker
 
-- Docker + Docker Compose
-- Python 3.11+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+export DB_URL=postgresql://user:password@localhost:5433/hn_trends   # or any SQLAlchemy URL
+python -m pipeline.scheduler --once      # a single cycle
+streamlit run dashboard/app.py
+```
 
-### Installation
+Topic snapshot (AI/ML, Python, Security, Rust, Startups):
 
-1. Clone the repo
-2. Copy `.env.example` to `.env` and fill in values (only need `DB_URL`)
-3. Run `docker-compose up --build` to start PostgreSQL and the scheduler
-4. In a separate terminal, run `streamlit run dashboard/app.py` to view the dashboard
+```bash
+python -m transformation.topics --limit 300 --out data/topic_stories.json
+```
 
-## Dashboard
+## Configuration
 
-The Streamlit dashboard provides an interactive, minimalistic interface with three key visualizations:
+| Variable | Default | |
+| --- | --- | --- |
+| `DB_URL` | required | SQLAlchemy URL. The pipeline fails with a clear error if it's missing |
+| `FETCH_LIMIT` | `100` | Top stories fetched per cycle (HN serves up to 500) |
+| `INTERVAL_MINUTES` | `15` | Minutes between cycles |
 
-1. **Trending Topics Treemap** — Interactive keyword visualization with hover details
-2. **Community Mood Gauge** — Real-time sentiment score with color-coded zones
-3. **Activity Heatmap** — Hour × Day pattern analysis
+## Repository layout
 
-![Dashboard Preview](assets/image.png)
+```
+ingestion/        hn_client.py (session, retries, timeouts), fetch_posts.py (parallel fetch, keeps HN order)
+transformation/   clean.py, sentiment.py (VADER), topics.py (whole-word topic tagging + CLI)
+storage/          db.py (lazy engine from DB_URL), models.py (Story), schema.sql
+pipeline/         scheduler.py (one cycle, upsert, APScheduler loop, --once)
+dashboard/        app.py (Streamlit + Plotly)
+tests/            pytest suite; the pipeline tests run against a throwaway SQLite database
+notebooks/        exploration.ipynb
+```
 
-### Features
-- 🔍 **Search & Filter** — Search story titles, filter by score, sort by multiple criteria
-- 📊 **Interactive Charts** — Click, zoom, and explore all visualizations
-- ⚡ **Real-time Updates** — Data refreshes every 15 minutes via automated pipeline
+## Tests
+
+```bash
+pytest -q
+ruff check .
+```
+
+The suite covers cleaning edge cases (deleted, dead, untitled and non-story items), deduplication, parallel fetching with failures and ordering, sentiment direction, topic matching (so that "said" doesn't count as "ai" and "trust" doesn't count as "rust"), and full pipeline cycles: insert, then refresh, then insert again. CI runs ruff, pytest and a Docker build on every push.
 
 ## License
 

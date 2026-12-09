@@ -1,22 +1,31 @@
 """Functions for fetching stories from Hacker News."""
 
-from typing import List, Dict, Any
-from ingestion.hn_client import get_top_story_ids, get_story_by_id
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List
+
+import requests
+
+from ingestion.hn_client import get_story_by_id, get_top_story_ids
+
+logger = logging.getLogger(__name__)
+MAX_WORKERS = 16
 
 
-def fetch_top_stories(limit: int = 100) -> List[Dict[str, Any]]:
-    """Fetch top stories from Hacker News.
+def _safe_get(story_id: int):
+    try:
+        return get_story_by_id(story_id)
+    except requests.RequestException as exc:
+        logger.warning("Skipping story %s: %s", story_id, exc)
+        return None
 
-    Args:
-        limit: Maximum number of stories to retrieve.
 
-    Returns:
-        List of story dictionaries.
+def fetch_top_stories(limit: int = 100, max_workers: int = MAX_WORKERS) -> List[Dict[str, Any]]:
+    """Fetch up to ``limit`` top stories concurrently, keeping HN's ranking order.
+
+    Items that fail to download, were deleted, or are not stories (jobs, polls) are dropped.
     """
     story_ids = get_top_story_ids()[:limit]
-    stories = []
-    for story_id in story_ids:
-        story = get_story_by_id(story_id)
-        if story and story.get("type") == "story":
-            stories.append(story)
-    return stories
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        items = list(pool.map(_safe_get, story_ids))
+    return [item for item in items if item and item.get("type") == "story"]

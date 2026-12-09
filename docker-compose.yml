@@ -2,6 +2,10 @@ services:
   db:
     image: postgres:15
     restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d hn_trends"]
+      interval: 5s
+      retries: 10
     environment:
       POSTGRES_USER: user
       POSTGRES_PASSWORD: password
@@ -15,7 +19,8 @@ services:
     build: .
     restart: on-failure
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     environment:
       - DB_URL=postgresql://user:password@db:5432/hn_trends
       - PYTHONPATH=/app
@@ -23,7 +28,20 @@ services:
       - .env
     volumes:
       - .:/app
-    command: python pipeline/scheduler.py
+    command: python -m pipeline.scheduler
+
+  dashboard:
+    build: .
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DB_URL=postgresql://user:password@db:5432/hn_trends
+      - PYTHONPATH=/app
+    ports:
+      - "8501:8501"
+    command: streamlit run dashboard/app.py --server.address=0.0.0.0 --server.port=8501
 
 volumes:
   postgres_data:

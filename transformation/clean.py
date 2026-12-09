@@ -1,41 +1,30 @@
 """Data cleaning and deduplication utilities."""
 
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 
-def clean_story(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize and clean a raw HN story dictionary.
-
-    Args:
-        raw: Raw story data from the API.
-
-    Returns:
-        Cleaned story dictionary with normalized fields.
-    """
-    if not raw or raw.get("type") != "story":
+def clean_story(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Normalize a raw HN item. Returns None for anything that is not a usable story."""
+    if not raw or raw.get("type") != "story" or raw.get("deleted") or raw.get("dead"):
         return None
-    
+    title = (raw.get("title") or "").strip()
+    if not title:
+        return None
+
     return {
         "id": raw.get("id"),
-        "title": raw.get("title", "").strip(),
-        "author": raw.get("by", "").strip(),
-        "score": raw.get("score", 0) or 0,
-        "num_comments": raw.get("descendants", 0) or 0,
-        "url": raw.get("url", ""),
+        "title": title,
+        "author": (raw.get("by") or "").strip(),
+        "score": raw.get("score") or 0,
+        "num_comments": raw.get("descendants") or 0,
+        "url": raw.get("url") or "",
         "story_type": raw.get("type", "story"),
-        "created_at": raw.get("time", 0),
+        "created_at": raw.get("time") or 0,
     }
 
 
 def deduplicate(stories: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Remove duplicate stories based on story ID.
-
-    Args:
-        stories: List of story dictionaries.
-
-    Returns:
-        Deduplicated list of stories.
-    """
+    """Remove duplicate stories by ID, keeping the first occurrence."""
     seen = set()
     unique = []
     for story in stories:

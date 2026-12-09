@@ -147,3 +147,8 @@ cython_debug/
 # Project specific
 *.db
 postgres_data/
+
+# Generated output and local scratch
+data/
+.pytest_cache/
+.ruff_cache/

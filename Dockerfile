@@ -16,4 +16,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Default command runs the scheduler
-CMD ["python", "pipeline/scheduler.py"]
+CMD ["python", "-m", "pipeline.scheduler"]
